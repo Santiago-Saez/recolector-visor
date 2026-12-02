@@ -1,0 +1,14 @@
+{
+  "name": "trazado-distribuido",
+  "version": "1.0.0",
+  "description": "Trazado distribuido extremo a extremo: libreria W3C + colector SQLite + UI cascada",
+  "type": "commonjs",
+  "scripts": {
+    "start:collector": "node src/collector.js",
+    "start:a": "node demo/service-a.js",
+    "start:b": "node demo/service-b.js",
+    "start:c": "node demo/service-c.js",
+    "demo": "node demo/run-all.js",
+    "test": "node --test \"tests/*.test.js\""
+  }
+}

@@ -1,0 +1,222 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trazas — cascada</title>
+<style>
+  :root { --bg:#0f1115; --panel:#171b22; --line:#262c36; --txt:#e8ecf1; --mut:#9aa4b2;
+         --ok:#3fb97f; --err:#ff5d5d; --warn:#ffb020; --culprit:#ff2d78; }
+  * { box-sizing:border-box; } body { margin:0; background:var(--bg); color:var(--txt);
+    font:14px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line);
+    background:var(--panel); position:sticky; top:0; z-index:5; }
+  header h1 { font-size:16px; margin:0; } header .mut { color:var(--mut); font-size:12px; }
+  button { background:#232a35; color:var(--txt); border:1px solid var(--line); border-radius:8px;
+    padding:6px 10px; cursor:pointer; } button:hover { border-color:#3a4353; }
+  main { display:grid; grid-template-columns:340px 1fr; min-height:calc(100vh - 53px); }
+  aside { border-right:1px solid var(--line); overflow:auto; }
+  .trace { padding:10px 12px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .trace.sel { background:#1e2530; } .trace:hover { background:#1a2029; }
+  .trace .r1 { display:flex; gap:8px; align-items:center; justify-content:space-between; }
+  .trace code { font-size:11px; color:var(--mut); }
+  .badge { font-size:11px; padding:1px 7px; border-radius:20px; border:1px solid var(--line); }
+  .badge.err { background:#3a1518; color:var(--err); border-color:#5c2226; }
+  .badge.ok { color:var(--ok); } .badge.culp { background:#3a1024; color:#ff7ab0; border-color:var(--culprit); }
+  .svc { font-size:11px; color:var(--mut); }
+  section { padding:14px 18px; overflow:auto; }
+  .culprit-banner { border:1px solid var(--culprit); background:linear-gradient(180deg,#2b0f1e,#1a0d15);
+    border-radius:10px; padding:10px 14px; margin-bottom:12px; display:none; }
+  .culprit-banner b { color:#ff7ab0; }
+  .wfall { border:1px solid var(--line); border-radius:10px; overflow:hidden; }
+  .row { display:grid; grid-template-columns:280px 1fr 90px; gap:8px; align-items:center;
+    padding:6px 10px; border-bottom:1px solid var(--line); cursor:pointer; }
+  .row:last-child { border-bottom:none; } .row:hover { background:#161c25; }
+  .row.is-culprit { background:#221019; box-shadow:inset 3px 0 0 var(--culprit); }
+  .row.is-error { background:#241214; }
+  .row .lbl { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .row .lbl small { color:var(--mut); display:block; font-size:11px; }
+  .bar-wrap { position:relative; height:18px; background:#10141a; border-radius:5px; }
+  .bar { position:absolute; top:2px; bottom:2px; border-radius:5px; background:#4d7cfe;
+    min-width:3px; opacity:.9; }
+  .bar.svc-frontend { background:#4d7cfe; } .bar.svc-api { background:#9a6bff; }
+  .bar.svc-db-slow, .bar.svc-pagos { background:var(--warn); }
+  .row.is-culprit .bar { background:var(--culprit); }
+  .row.is-error .bar { background:var(--err); }
+  .dur { text-align:right; font-variant-numeric:tabular-nums; color:var(--mut); font-size:12px; }
+  .detail { margin-top:12px; border:1px solid var(--line); border-radius:10px; padding:12px 14px;
+    background:var(--panel); } .detail h3 { margin:0 0 6px; font-size:14px; }
+  .kv { display:grid; grid-template-columns:160px 1fr; gap:4px 10px; font-size:13px; }
+  .kv dt { color:var(--mut); } .kv dd { margin:0; word-break:break-word; }
+  pre { background:#0d1015; border:1px solid var(--line); border-radius:8px; padding:8px; overflow:auto;
+    font-size:12px; }
+  .err-text { color:var(--err); } .axis { display:flex; justify-content:space-between; color:var(--mut);
+    font-size:11px; padding:6px 2px 0; }
+  @media (max-width:900px){ main{grid-template-columns:1fr;} aside{border-right:none;border-bottom:1px solid var(--line);} }
+</style>
+</head>
+<body>
+<header>
+  <h1>🔎 Trazado distribuido</h1>
+  <span class="mut" id="count"></span>
+  <span style="flex:1"></span>
+  <button id="gen">Generar tráfico demo</button>
+  <button id="reload">Recargar</button>
+  <label class="mut"><input type="checkbox" id="auto" checked> auto (2s)</label>
+</header>
+<main>
+  <aside id="list"></aside>
+  <section>
+    <div class="culprit-banner" id="banner"></div>
+    <div class="wfall" id="wfall"><div style="padding:16px;color:var(--mut)">Elige una traza…</div></div>
+    <div class="axis"><span id="t0"></span><span id="t1"></span></div>
+    <div class="detail" id="detail" style="display:none"></div>
+  </section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const COLLECTOR = ''; // mismo origen
+let traces = [], selected = null, spansCache = {}, timer = null;
+
+async function api(p, opts) {
+  const r = await fetch(COLLECTOR + p, opts);
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  return r.json();
+}
+
+async function loadList() {
+  try {
+    const { traces: t } = await api('/api/traces?limit=100');
+    traces = t;
+    $('#count').textContent = `${t.length} trazas`;
+    renderList();
+    if (!selected && t.length) selectTrace(t[0].traceId);
+  } catch (e) { $('#count').textContent = 'colector no disponible — arranca `npm run start:collector`'; }
+}
+
+function renderList() {
+  const el = $('#list'); el.innerHTML = '';
+  for (const t of traces) {
+    const d = document.createElement('div');
+    d.className = 'trace' + (t.traceId === selected ? ' sel' : '');
+    d.innerHTML = `
+      <div class="r1"><strong>${esc(t.rootName)}</strong>
+        ${t.hasError ? '<span class="badge err">error</span>' : '<span class="badge ok">ok</span>'}</div>
+      <div class="svc">${t.services.map(esc).join(' → ')} · ${t.spanCount} spans · ${fmtMs(t.durationMs)}</div>
+      <code>${t.traceId.slice(0, 16)}… · ${new Date(t.startMs).toLocaleTimeString()}</code>`;
+    d.onclick = () => selectTrace(t.traceId);
+    el.appendChild(d);
+  }
+}
+
+async function selectTrace(id) {
+  selected = id; renderList();
+  const { spans } = await api('/api/traces/' + id);
+  spansCache[id] = spans;
+  renderWaterfall(spans);
+}
+
+// Culpable = mayor tiempo propio (duración − hijos directos). De un vistazo: banner + fila rosa.
+function computeSelfTimes(spans) {
+  const byId = Object.fromEntries(spans.map(s => [s.spanId, s]));
+  const childrenOf = {};
+  for (const s of spans) {
+    if (s.parentSpanId && byId[s.parentSpanId]) (childrenOf[s.parentSpanId] ||= []).push(s);
+  }
+  const self = {};
+  for (const s of spans) {
+    const kids = childrenOf[s.spanId] || [];
+    // Aproximación: resta la unión de hijos (asume hijos no solapados; suficiente para el demo).
+    const kidSum = kids.reduce((a, k) => a + k.durationMs, 0);
+    self[s.spanId] = Math.max(0, s.durationMs - kidSum);
+  }
+  return { byId, childrenOf, self };
+}
+
+function renderWaterfall(spans) {
+  spans = [...spans].sort((a, b) => a.startMs - b.startMs);
+  const t0 = Math.min(...spans.map(s => s.startMs));
+  const t1 = Math.max(...spans.map(s => s.endMs));
+  const total = Math.max(1, t1 - t0);
+  $('#t0').textContent = new Date(t0).toLocaleTimeString() + '.' + String(t0 % 1000).padStart(3, '0');
+  $('#t1').textContent = '+' + fmtMs(total);
+
+  const { childrenOf, self } = computeSelfTimes(spans);
+  const depthOf = (s) => { let d = 0, p = s; const byId = Object.fromEntries(spans.map(x => [x.spanId, x]));
+    while (p.parentSpanId && byId[p.parentSpanId]) { d++; p = byId[p.parentSpanId]; } return d; };
+
+  // Orden: raíz primero, luego por inicio (DFS visual).
+  const ordered = [];
+  const roots = spans.filter(s => !s.parentSpanId || !spans.some(p => p.spanId === s.parentSpanId));
+  const visit = (s) => { ordered.push(s); (childrenOf[s.spanId] || []).sort((a,b)=>a.startMs-b.startMs).forEach(visit); };
+  (roots.length ? roots : spans.slice(0,1)).sort((a,b)=>a.startMs-b.startMs).forEach(visit);
+  for (const s of spans) if (!ordered.includes(s)) ordered.push(s);
+
+  // Culpable: mayor tiempo propio entre los no-raíz (la raíz siempre "dura" lo mismo que la traza).
+  const nonRoot = ordered.filter(s => roots[0] ? s.spanId !== roots[0].spanId : true);
+  const pool = nonRoot.length ? nonRoot : ordered;
+  const culprit = pool.reduce((a, b) => (self[a.spanId] >= self[b.spanId] ? a : b));
+
+  const pct = culprit.durationMs / total * 100;
+  const banner = $('#banner');
+  banner.style.display = 'block';
+  banner.innerHTML = `🐌 Culpable: <b>${esc(culprit.service)} · ${esc(culprit.name)}</b> — ` +
+    `${fmtMs(culprit.durationMs)} (${pct.toFixed(0)}% de la traza)` +
+    (culprit.status === 'error' ? ' · <span class="err-text">con error</span>' : '');
+
+  const wf = $('#wfall'); wf.innerHTML = '';
+  for (const s of ordered) {
+    const left = (s.startMs - t0) / total * 100;
+    const width = Math.max(0.5, s.durationMs / total * 100);
+    const isC = s.spanId === culprit.spanId, isE = s.status === 'error';
+    const row = document.createElement('div');
+    row.className = 'row' + (isC ? ' is-culprit' : '') + (isE ? ' is-error' : '');
+    row.innerHTML = `
+      <div class="lbl" style="padding-left:${depthOf(s) * 14}px">${isC ? '🐌 ' : ''}${isE ? '❌ ' : ''}<strong>${esc(s.service)}</strong> ${esc(s.name)}
+        <small>${esc(s.spanId.slice(0,8))}${s.parentSpanId ? ' ← ' + esc(s.parentSpanId.slice(0,8)) : ' · raíz'}${isC ? ' · CULPABLE' : ''}</small></div>
+      <div class="bar-wrap"><div class="bar svc-${esc(s.service)}" style="left:${left}%;width:${width}%"></div></div>
+      <div class="dur">${fmtMs(s.durationMs)}</div>`;
+    row.onclick = () => renderDetail(s, self[s.spanId]);
+    wf.appendChild(row);
+  }
+  renderDetail(culprit, self[culprit.spanId]);
+}
+
+function renderDetail(s, selfMs) {
+  const d = $('#detail'); d.style.display = 'block';
+  d.innerHTML = `<h3>${s.status === 'error' ? '❌' : '✔'} ${esc(s.service)} · ${esc(s.name)}</h3>
+    <dl class="kv">
+      <dt>duración total</dt><dd>${fmtMs(s.durationMs)}</dd>
+      <dt>tiempo propio</dt><dd>${fmtMs(selfMs ?? s.durationMs)} (sin hijos)</dd>
+      <dt>servicio</dt><dd>${esc(s.service)}</dd>
+      <dt>estado</dt><dd class="${s.status === 'error' ? 'err-text' : ''}">${esc(s.status)}${s.errorMsg ? ' — ' + esc(s.errorMsg) : ''}</dd>
+      <dt>trace_id</dt><dd><code>${esc(s.traceId)}</code></dd>
+      <dt>span_id / padre</dt><dd><code>${esc(s.spanId)} / ${esc(s.parentSpanId || '—')}</code></dd>
+      <dt>traceparent</dt><dd><code>00-${esc(s.traceId)}-${esc(s.spanId)}-0${s.traceFlags ? 1 : 0}</code></dd>
+      <dt>inicio</dt><dd>${new Date(s.startMs).toISOString()}</dd>
+    </dl>
+    <h4>Atributos</h4><pre>${esc(JSON.stringify(s.attributes, null, 2))}</pre>
+    ${s.events && s.events.length ? `<h4>Eventos</h4><pre>${esc(JSON.stringify(s.events, null, 2))}</pre>` : ''}`;
+}
+
+function fmtMs(ms) { return ms >= 1000 ? (ms/1000).toFixed(2) + ' s' : ms.toFixed(1) + ' ms'; }
+function esc(s) { return String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+
+$('#reload').onclick = loadList;
+$('#gen').onclick = async () => {
+  // Dispara unas cuantas trazas contra el demo (lenta + error + normal).
+  const jobs = [
+    fetch('http://localhost:3101/checkout').catch(() => {}),
+    fetch('http://localhost:3101/checkout?fail=db').catch(() => {}),
+    fetch('http://localhost:3101/checkout').catch(() => {}),
+  ];
+  await Promise.allSettled(jobs);
+  setTimeout(loadList, 1200);
+};
+$('#auto').onchange = (e) => { setupAuto(e.target.checked); };
+function setupAuto(on) { clearInterval(timer); if (on) timer = setInterval(loadList, 2000); }
+
+setupAuto(true); loadList();
+</script>
+</body>
+</html>
